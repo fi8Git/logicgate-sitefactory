@@ -17,8 +17,8 @@ parce qu’un exemple de structure future les mentionne.
 
 | Parcours CI | Inventaire fermé attendu |
 |---|---|
-| Offline Windows | Onze suites, **2 726 Passed**, onze TRX |
-| Offline Linux | Les mêmes onze suites et **2 726 Passed**, onze TRX |
+| Offline Windows | Onze suites, **3 080 Passed**, onze TRX |
+| Offline Linux | Les mêmes onze suites et **3 080 Passed**, onze TRX |
 | PostgreSQL REQUIRED Linux | **23 Facts réels**, 20 Infrastructure + 3 Hosts, cinq shards et cinq TRX |
 | P03 dans REQUIRED | **32 × 24 = 768/768 HTTP 200**, zéro 503, 256 requêtes par route |
 
@@ -43,7 +43,7 @@ acquise ; les deux OS n’ajoutent pas deux ensembles de scénarios fonctionnels
 | DocumentationModule | Scanner Git read-only, modèle, navigation/liens, rendu sûr et génération par les contributions existantes : [Templates](../../tests/LogicGate.SiteFactory.Infrastructure.Tests/Templates/), [Repositories](../../tests/LogicGate.SiteFactory.Infrastructure.Tests/Repositories/), dont [E2E](../../tests/LogicGate.SiteFactory.Infrastructure.Tests/Repositories/RepositoryDocumentationScannerTests.EndToEnd.cs). Scénarios inclus dans Infrastructure.Tests ; le module utilise le même moteur de génération. |
 | Runtime et HTTP | Contrats purs, snapshot, pipeline startup/lifecycle, rôles des adaptateurs, liveness/readiness, annulation et décisions par requête : [Runtime.Tests](../../tests/LogicGate.SiteFactory.Runtime.Tests/), [Hosting.Tests](../../tests/LogicGate.SiteFactory.Runtime.Hosting.Tests/), [AspNetCore.Tests](../../tests/LogicGate.SiteFactory.Runtime.AspNetCore.Tests/). Les readers contrôlés offline ne prouvent pas PostgreSQL. |
 | PostgreSQL | Modèle/migration initiale, configuration et diagnostics offline ; rôles, privilèges, Migrator/bootstrap, reader/probe et hosts sur DB réelle dans REQUIRED : [Infrastructure.PostgreSql.Tests](../../tests/LogicGate.SiteFactory.Infrastructure.PostgreSql.Tests/), [Runtime.PostgreSql.Hosts.Tests](../../tests/LogicGate.SiteFactory.Runtime.PostgreSql.Hosts.Tests/), [harnais](../../tests/PostgreSql/README.md). La frontière entre tests offline et Facts PostgreSql reste explicite. |
-| Sécurité et provenance CI | YAML du workflow, inventaire/composition/ressources/dépendances autorisés, TRX, PDB/SourceLink et binaires ; contre-épreuves de mapping sur de vrais PDB compilés, échecs/cleanup/non-divulgation et agrégation multi-tentatives : [Test-PublicCi.ps1](../../tests/PublicCi/Test-PublicCi.ps1). Ces contrôles de harnais ne sont pas une douzième suite ajoutée aux 2 726 cas. |
+| Sécurité et provenance CI | Le [harnais](../../tests/PublicCi/Test-PublicCi.ps1) vérifie le workflow, la composition, les dépendances, les ressources, les TRX, les PDB, SourceLink et les binaires. Il teste aussi les erreurs de mapping, le nettoyage, la non-divulgation et l’agrégation de plusieurs tentatives. Ces contrôles sont distincts des 3 080 cas des onze suites. |
 
 Le template public documentation-minimal produit un **site statique**, pas une
 solution .NET cliente à compiler. L’import documentaire est une API C#, pas une

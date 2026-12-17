@@ -131,10 +131,11 @@ causale; conserver les [observations historiques](tests/readiness-concurrency-re
 La [CI publique](.github/workflows/ci.yml) est opérationnelle sous Windows et
 Linux, avec PostgreSQL REQUIRED sous Linux et **SourceLink VERIFIED**. Le
 [run main 43228653055](https://github.com/fi8Git/logicgate-sitefactory/actions/runs/43228653055),
-tentative 1, a validé le SHA `e001093a1cfce5c5d1716b182fc84a785f5696f8`.
-Les [inventaires et garanties d’agrégation](CONTRIBUTING.md#321-checks-attendus)
-restent 2 726 Passed par plateforme, 23 PostgreSQL, P03 768/768, 27 TRX, cleanup
-et provenance conformes. Cette preuve n’est pas rejouée par ce guide.
+tentative 1, a validé le SHA `e001093a1cfce5c5d1716b182fc84a785f5696f8`
+avec 2 726 tests hors PostgreSQL réussis par plateforme.
+Les [contrôles actuels](CONTRIBUTING.md#321-checks-attendus) exigent
+3 080 tests hors PostgreSQL réussis par plateforme, 23 tests PostgreSQL,
+P03 à 768/768, 27 TRX, un nettoyage complet et une provenance vérifiée.
 
 **Prévus, non livrés:** merge structuré, upgrade/adoption de sorties, plages de
 compatibilité multi-versions, application métier complète, provisioning ou
