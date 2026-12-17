@@ -1897,8 +1897,8 @@ isolés et provenance. Aucun accès, secret, package ou source propriétaire req
 
 | Preuve | Exigence |
 |---|---|
-| Windows | 11 suites, 2 726 Passed, 11 TRX |
-| Linux | Même inventaire, 2 726 Passed, 11 TRX |
+| Windows | 11 suites, 3 080 Passed, 11 TRX |
+| Linux | Même inventaire, 3 080 Passed, 11 TRX |
 | PostgreSQL | 20 Facts Infrastructure + 3 Hosts, 5 shards, 5 TRX |
 | P03 | 32 × 24 = 768/768 HTTP 200, 256 par route, zéro HTTP 503 |
 | Ensemble | SourceLink VERIFIED, 27 TRX, checksums, cleanup et agrégation conformes |

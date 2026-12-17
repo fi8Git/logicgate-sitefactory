@@ -21,8 +21,8 @@ sans doubler les checks automatiques d’une PR.
 
 | Job exécuté | Preuve exigée |
 |---|---|
-| Public offline / Windows | Onze suites, 2 726 Passed, onze TRX |
-| Public offline / Linux | Le même inventaire, 2 726 Passed, onze TRX |
+| Public offline / Windows | Onze suites, 3 080 Passed, onze TRX |
+| Public offline / Linux | Le même inventaire, 3 080 Passed, onze TRX |
 | Public PostgreSQL REQUIRED / Linux | 23 Facts réels sur cinq shards, cinq TRX ; P03 768/768 HTTP 200 |
 | Require complete public proof | Agrégation des trois rapports : SourceLink VERIFIED, 27 TRX, provenance, inventaires et cleanup conformes |
 
