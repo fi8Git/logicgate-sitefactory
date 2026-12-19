@@ -5,6 +5,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 $RepositoryRoot=[IO.Path]::GetFullPath($RepositoryRoot)
 . (Join-Path $RepositoryRoot 'scripts/public-ci/PublicCiProof.ps1')
+. (Join-Path $RepositoryRoot 'scripts/public-ci/OfflineInventoryProof.ps1')
 $script:checks=0
 function Check([bool]$Condition,[string]$Name){if(!$Condition){throw ('SF-CI-TEST '+$Name)};$script:checks++}
 function Reject([scriptblock]$Action,[string]$Name,[string]$Code){
@@ -211,6 +212,8 @@ function Assert-Workflow([string]$Text){
     if((Node (Node $yaml 'permissions') 'contents').Value -cne 'read' -or (Node $yaml 'permissions').Children.Count -ne 1){throw 'SF-CI-PERMISSIONS'}
     if($Text -match 'pull_request_target|continue-on-error|secrets\.|packages: write|uses:\s+\./|DOCS_ONLY|paths(-ignore)?:|sparse-checkout|blob:none'){throw 'SF-CI-SECURITY'}
     foreach($event in @('pull_request','push','workflow_dispatch')){[void](Node (Node $yaml 'on') $event)}
+    $manual=Node (Node (Node (Node $yaml 'on') 'workflow_dispatch') 'inputs') 'base_sha'
+    if((Node $manual 'required').Value -cne 'true' -or (Node $manual 'type').Value -cne 'string'){throw 'SF-CI-BASE'}
     $jobs=Node $yaml 'jobs'
     if(!(Assert-PublicPostgreSqlExact @($jobs.Children.Keys|ForEach-Object Value) @('public','postgresql','proof'))){throw 'SF-CI-JOBS'}
     $offline=Node $jobs 'public';$pg=Node $jobs 'postgresql';$proof=Node $jobs 'proof'
@@ -234,7 +237,7 @@ function Assert-Workflow([string]$Text){
         if($checkout.Count -ne 1){throw 'SF-CI-CHECKOUT'}
         $with=Node $checkout[0] 'with'
         if(!(Assert-PublicPostgreSqlExact @($with.Children.Keys|ForEach-Object Value) @('persist-credentials','fetch-depth')) -or
-            (Node $with 'persist-credentials').Value -cne 'false' -or (Node $with 'fetch-depth').Value -cne '1'){throw 'SF-CI-CHECKOUT'}
+            (Node $with 'persist-credentials').Value -cne 'false' -or (Node $with 'fetch-depth').Value -cne $(if([Object]::ReferenceEquals($job,$pg)){'1'}else{'0'})){throw 'SF-CI-CHECKOUT'}
         foreach($step in $steps){
             $use=try{(Node $step 'uses').Value}catch{''}
             if($use -and $use -cnotmatch '^actions/(checkout|setup-dotnet|upload-artifact|download-artifact)@[0-9a-f]{40}$'){throw 'SF-CI-PIN'}
@@ -252,7 +255,7 @@ foreach($case in @(
     @{Old='[public, postgresql]';New='[public]'},
     @{Old='contents: read';New='contents: write'},
     @{Old='persist-credentials: false';New='persist-credentials: true'},
-    @{Old='fetch-depth: 1';New='fetch-depth: 0'},
+    @{Old='fetch-depth: 0';New='fetch-depth: 1'},
     @{Old='cache: false';New='cache: true'},
     @{Old='Require complete public proof';New='Renamed proof'},
     @{Old='  public:';New='  other:'},
@@ -263,7 +266,7 @@ foreach($case in @(
 )){Reject {Assert-Workflow $workflow.Replace($case.Old,$case.New)} ('workflow rejects '+$case.New)}
 Reject {Assert-Workflow 'jobs: [ unclosed'} 'corrupt YAML'
 $projects=@(Get-PublicCiProjects)
-Check ($projects.Count -eq 23 -and @($projects|Where-Object Offline -gt 0).Count -eq 11 -and ($projects|Measure-Object Offline -Sum).Sum -eq 3080) 'closed project inventory'
+Check ($projects.Count -eq 23 -and @($projects|Where-Object Offline -gt 0).Count -eq 11) 'closed project inventory'
 $partition=Read-PublicPostgreSqlPartition (Join-Path $RepositoryRoot 'tests/PostgreSql/Public/shards.json')
 Check ($partition.expectedTests.Count -eq 23 -and $partition.shards.Count -eq 5 -and ($partition.shards.expectedCount -join ',') -ceq '5,3,8,4,3') 'unchanged P04 partition'
 $sources=@(Get-PublicCiSourcePaths $RepositoryRoot)
@@ -342,7 +345,7 @@ try{
         $_ -is [Management.Automation.Language.AssignmentStatementAst] -and $_.Left.Extent.Text -ceq '$report'
     })[0]
     $phaseFunction=@($functions|Where-Object Name -ceq 'Set-CiPhase')[0]
-    $phases=@('COPY','COMPOSITION','RESTORE','GUARDS','FORMAT','BUILD','SYMBOLS','BINARIES','DISCOVERY','TEST','POSTGRESQL','AUDIT','CLEANUP')
+    $phases=@('COPY','COMPOSITION','RESTORE','GUARDS','FORMAT','BUILD','SYMBOLS','BINARIES','REFERENCE','REFERENCE_RESTORE','REFERENCE_BUILD','REFERENCE_DISCOVERY','DISCOVERY','TEST','POSTGRESQL','AUDIT','CLEANUP')
     $allowed=@($phaseFunction.FindAll({param($node)
         $node -is [Management.Automation.Language.AttributeAst] -and $node.TypeName.Name -ceq 'ValidateSet'
     },$true)[0].PositionalArguments|ForEach-Object Value)
@@ -428,7 +431,8 @@ try{
     function Test-OfflineFailure([string]$Case){
         $ExpectedCommit=$commit;$RunId='offline-failure-fixture';$Attempt='1';$name='Windows';$environment=@{}
         $fixtureProject=@(Get-PublicCiProjects | Where-Object Assembly -ceq 'LogicGate.SiteFactory.Domain.Tests')[0]
-        $fixtureNames=@(0..($fixtureProject.Offline-1) | ForEach-Object {$fixtureProject.Assembly+'.Fixture.Case'+$_})
+        $fixtureCount=3
+        $fixtureNames=@(0..($fixtureCount-1) | ForEach-Object {$fixtureProject.Assembly+'.Fixture.Case'+$_})
         $marker='fixture-private-argument-and-exception';$fixtureNames[0]+='(value: "'+$marker+'")'
         $ProofDirectory=Join-Path $temporary ('failures/'+[Guid]::NewGuid().ToString('N'))
         [void][IO.Directory]::CreateDirectory($ProofDirectory)
@@ -442,7 +446,7 @@ try{
         $root=$xml.CreateElement('TestRun',$ns);[void]$xml.AppendChild($root)
         $results=$xml.CreateElement('Results',$ns);$definitions=$xml.CreateElement('TestDefinitions',$ns);$entries=$xml.CreateElement('TestEntries',$ns)
         foreach($node in @($results,$definitions,$entries)){[void]$root.AppendChild($node)}
-        $rows=@(Rows $fixtureProject.Assembly $fixtureProject.Offline $fixtureNames)
+        $rows=@(Rows $fixtureProject.Assembly $fixtureCount $fixtureNames)
         for($i=0;$i -lt $rows.Count;$i++){
             $row=$rows[$i];$result=$xml.CreateElement('UnitTestResult',$ns)
             foreach($pair in @(@('testId',$row.id),@('executionId',$row.execution),@('testName',$fixtureNames[$i]),@('outcome',$(if($i -eq 0 -and $Case -cnotin @('incomplete','nonzero-passed','success')){'Failed'}else{'Passed'})),@('duration','00:00:00'))){$result.SetAttribute($pair[0],$pair[1])}
@@ -500,15 +504,15 @@ try{
             $text=Get-Content (Join-Path $ProofDirectory 'report.json') -Raw;$actual=$text | ConvertFrom-Json -AsHashtable
             Check ($actual.cleanup -ceq 'Completed' -and ![IO.Path]::Exists($scratch)) ('suite failure cleanup remains real: '+$Case)
             if($Case -ceq 'success'){
-                Check ($actual.status -ceq 'PASSED' -and $actual.suites.Count -eq 1 -and $actual.suites[0].passed -eq $fixtureProject.Offline) 'unchanged success path validates and archives all cases'
+                Check ($actual.status -ceq 'PASSED' -and $actual.suites.Count -eq 1 -and $actual.suites[0].passed -eq $fixtureCount) 'unchanged success path validates and archives all cases'
             }else{
                 Check ($actual.status -ceq 'FAILED' -and $actual.suites.Count -eq 0 -and !$actual.failure.completeProof) 'partial failure never becomes complete passed proof'
                 Check ($actual.failure.suite -ceq $fixtureProject.Assembly -and $actual.failure.processExitCode -eq $childExit) 'closed suite and actual native exit retained'
                 Check ($actual.code -ceq $(if($childExit){'SF-CI-DOTNET'}elseif($Case -ceq 'invalid'){'SF-CI-FAILED'}else{'SF-CI-TRX'})) ('original failure code retained: '+$Case)
                 Check ($actual.failure.trx -ceq $(if($Case -ceq 'missing'){'Missing'}elseif($Case -ceq 'invalid'){'Invalid'}else{'Present'})) 'TRX missing, invalid or present distinguished'
                 if($Case -cin @('missing','invalid')){Check ($null -eq $actual.failure.observedResults -and $null -eq $actual.failure.counters) 'unavailable results remain unknown'}else{
-                    Check ($actual.failure.observedResults -eq $(if($Case -ceq 'incomplete'){$fixtureProject.Offline-1}else{$fixtureProject.Offline})) 'observed partial result count is not fabricated'
-                    Check ($actual.failure.counters.total -eq $fixtureProject.Offline) 'reported TRX counters retained separately from observations'
+                    Check ($actual.failure.observedResults -eq $(if($Case -ceq 'incomplete'){$fixtureCount-1}else{$fixtureCount})) 'observed partial result count is not fabricated'
+                    Check ($actual.failure.counters.total -eq $fixtureCount) 'reported TRX counters retained separately from observations'
                     Check ($actual.failure.failedCases.Count -eq $(if($Case -cin @('incomplete','nonzero-passed','unapproved')){0}else{1})) 'only authorized failed identities retained without arguments'
                 }
             }
@@ -531,10 +535,10 @@ try{
         [void]$child.Start();$stdout=$child.StandardOutput.ReadToEndAsync();$stderr=$child.StandardError.ReadToEndAsync()
         if(!$child.WaitForExit(20000)){$child.Kill($true);$child.WaitForExit();throw 'SF-CI-TEST bounded diagnostic child'}
         $childReport=Get-Content (Join-Path $proof 'report.json') -Raw|ConvertFrom-Json
-        Check ($child.ExitCode -eq 1 -and $childReport.status -ceq 'FAILED' -and $childReport.phase -ceq 'COPY' -and $childReport.code -ceq 'SF-CI-COMPOSITION' -and $childReport.cleanup -ceq 'Completed') 'real script failure keeps a red COPY report, precise code and exit code'
+        Check ($child.ExitCode -eq 1 -and $childReport.status -ceq 'FAILED' -and $childReport.phase -ceq 'COPY' -and $childReport.code -ceq 'SF-CI-BASE' -and $childReport.cleanup -ceq 'Completed') 'real script failure keeps a red COPY report, precise code and exit code'
         Check ($childReport.commit -ceq $commit -and $childReport.runId -ceq 'diagnostic-child' -and $childReport.attempt -ceq '1') 'real script failure provenance'
         $published=$stdout.GetAwaiter().GetResult()+$stderr.GetAwaiter().GetResult()
-        Check ($published.Trim() -ceq 'SF-CI-COMPOSITION phase=COPY; controlled evidence retained.') 'real script failure publishes only its controlled diagnostic'
+        Check ($published.Trim() -ceq 'SF-CI-BASE phase=COPY; controlled evidence retained.') 'real script failure publishes only its controlled diagnostic'
     }finally{$child.Dispose()}
 
     $composition=Join-Path $temporary 'composition'
@@ -653,7 +657,17 @@ try{
     [xml]$xml=Get-Content $application -Raw
     Check ($xml.Project.PropertyGroup.EnableDefaultCompileItems -ceq 'false' -and @($xml.SelectNodes('//Compile[@Remove]')).Count -eq 0) 'positive application compilation'
     $includes=@($xml.SelectNodes('//Compile[@Include]')|ForEach-Object {$_.GetAttribute('Include')})
-    Check ($includes.Count -eq 34 -and @($includes|Sort-Object -Unique).Count -eq 34 -and !@($includes|Where-Object {$_ -match '[*?]'}).Count) '34 exact public compilation inputs'
+    Check ($includes.Count -gt 0 -and @($includes|Sort-Object -Unique).Count -eq $includes.Count -and !@($includes|Where-Object {$_ -match '[*?]'}).Count) 'nonempty explicit and unique public compilation inputs'
+    $applicationBytes=[IO.File]::ReadAllBytes($application)
+    $additional='tests/LogicGate.SiteFactory.Application.Tests/AdditionalOfflineCase.cs'
+    $additionalPath=Join-Path $composition $additional
+    try{
+        $group=$xml.CreateElement('ItemGroup');$compile=$xml.CreateElement('Compile');$compile.SetAttribute('Include','AdditionalOfflineCase.cs');[void]$group.AppendChild($compile);[void]$xml.DocumentElement.AppendChild($group);$xml.Save($application)
+        [IO.File]::WriteAllText($additionalPath,'// Controlled source-selection fixture, never a business-test result.')
+        Check (@(Get-PublicCiSourcePaths $composition) -ccontains $additional) 'additional explicitly compiled test source needs no CI source counter'
+        Assert-PublicCiComposition $composition -Evaluate
+        Check $true 'additional compiled input retains composition and resource guards'
+    }finally{[IO.File]::WriteAllBytes($application,$applicationBytes);[IO.File]::Delete($additionalPath)}
     # Preserve exact native case identity without archiving inline arguments.
     $caseAssembly='LogicGate.SiteFactory.Domain.Tests'
     $qualifiedCase=$caseAssembly+'.Fixture.Theory'
@@ -695,15 +709,19 @@ try{
         }
     }
 
+    $inventoryBase='d'*40
     $jobs=@()
     foreach($platform in @('Windows','Linux')){
         $root=Join-Path $temporary $platform;$suites=@()
         foreach($project in @($projects|Where-Object Offline -gt 0)){
-            $path=Join-Path $root ('offline/'+$project.Assembly+'.trx');$rows=@(Rows $project.Assembly $project.Offline)
+            $path=Join-Path $root ('offline/'+$project.Assembly+'.trx');$rows=@(Rows $project.Assembly 3)
             Save-PublicCiOfflineTrx @{Rows=$rows;Count=$rows.Count} $path $project.Assembly
             $suites+=@{assembly=$project.Assembly;passed=$rows.Count;inventory=@($rows|ForEach-Object {Get-PublicCiArchivedCaseName $_});sha256=(Get-FileHash $path).Hash;start=$start;finish=$finish}
         }
-        $jobs+=@{name=$platform;result='success';status='PASSED';commit=$commit;runId='synthetic';attempt='1';cleanup='Completed';sourceLink='VERIFIED';root=$root;suites=$suites}
+        $inventorySuites=@($suites|ForEach-Object {@{assembly=$_.assembly;cases=@(ConvertTo-PublicCiInventory $_.inventory $_.assembly -Archived)}})
+        $inventory=@{schemaVersion=1;identity='display-sha256-multiset-v1';baseCommit=$inventoryBase;candidateCommit=$commit;baseline=$inventorySuites;candidate=$inventorySuites;changes=@()}
+        $inventoryPath=Join-Path $root 'inventory.json';Write-Json $inventory $inventoryPath
+        $jobs+=@{name=$platform;result='success';status='PASSED';commit=$commit;runId='synthetic';attempt='1';cleanup='Completed';sourceLink='VERIFIED';root=$root;suites=$suites;inventorySha256=(Get-FileHash $inventoryPath).Hash}
     }
     # Synthetic data exercises the existing P04 parser without any DB execution.
     $pg=Join-Path $temporary 'pg';[void][IO.Directory]::CreateDirectory((Join-Path $pg 'incoming'))
@@ -786,22 +804,22 @@ try{
 
     $files=@(Get-ChildItem $pg -Recurse -File|ForEach-Object {@{path=[IO.Path]::GetRelativePath($pg,$_.FullName).Replace('\','/');sha256=(Get-FileHash $_.FullName).Hash}})
     $jobs+=@{name='PostgreSql';result='success';status='PASSED';commit=$commit;runId='synthetic';attempt='1';cleanup='Completed';sourceLink='VERIFIED';campaign=$pg;campaignFiles=$files}
-    Assert-PublicCiAggregate $jobs $commit 'synthetic' '1';Check $true 'complete synthetic aggregation'
+    Assert-PublicCiAggregate $jobs $commit 'synthetic' '1' -BaseCommit $inventoryBase;Check $true 'complete synthetic aggregation'
     $jobs[0].attempt='2'
-    Assert-PublicCiAggregate $jobs $commit 'synthetic' '2';Check $true 'mixed attempts 2/1/1 retain all proof validation'
-    Assert-PublicCiAggregate $jobs $commit 'synthetic' '10';Check $true 'attempt ordering is numeric across digit lengths'
+    Assert-PublicCiAggregate $jobs $commit 'synthetic' '2' -BaseCommit $inventoryBase;Check $true 'mixed attempts 2/1/1 retain all proof validation'
+    Assert-PublicCiAggregate $jobs $commit 'synthetic' '10' -BaseCommit $inventoryBase;Check $true 'attempt ordering is numeric across digit lengths'
     $jobs[0].attempt='1'
-    Assert-PublicCiAggregate $jobs $commit 'synthetic' '2';Check $true 'aggregation-only rerun accepts attempts 1/1/1'
+    Assert-PublicCiAggregate $jobs $commit 'synthetic' '2' -BaseCommit $inventoryBase;Check $true 'aggregation-only rerun accepts attempts 1/1/1'
     $invalidAttempts=@($null,'','0','-1','1.5','1e0','unknown','+1',' 1','1 ',"1`n",'9223372036854775808')
     foreach($attempt in $invalidAttempts){
-        Reject {Assert-PublicCiAggregate $jobs $commit 'synthetic' $attempt} 'invalid current attempt' 'SF-CI-JOB'
+        Reject {Assert-PublicCiAggregate $jobs $commit 'synthetic' $attempt -BaseCommit $inventoryBase} 'invalid current attempt' 'SF-CI-JOB'
     }
     for($index=0;$index -lt $jobs.Count;$index++){
         $remaining=@($jobs|Where-Object name -cne $jobs[$index].name)
         $orderedJobs=@($jobs[$index])+$remaining
         foreach($attempt in @($invalidAttempts)+@('3')){
             $jobs[$index].attempt=$attempt
-            Reject {Assert-PublicCiAggregate $orderedJobs $commit 'synthetic' '2'} 'invalid or future job attempt' 'SF-CI-JOB'
+            Reject {Assert-PublicCiAggregate $orderedJobs $commit 'synthetic' '2' -BaseCommit $inventoryBase} 'invalid or future job attempt' 'SF-CI-JOB'
         }
         $jobs[$index].attempt='1'
         # An older attempt must still satisfy every provenance/status check.
@@ -813,22 +831,22 @@ try{
             @{key='result';value='cancelled'},@{key='result';value='unknown'}
         )){
             $saved=$jobs[$index][$mutation.key];$jobs[$index][$mutation.key]=$mutation.value
-            Reject {Assert-PublicCiAggregate $orderedJobs $commit 'synthetic' '2'} ('older attempt '+$mutation.key) 'SF-CI-JOB'
+            Reject {Assert-PublicCiAggregate $orderedJobs $commit 'synthetic' '2' -BaseCommit $inventoryBase} ('older attempt '+$mutation.key) 'SF-CI-JOB'
             $jobs[$index][$mutation.key]=$saved
         }
-        Reject {Assert-PublicCiAggregate $remaining $commit 'synthetic' '2'} 'missing job from mixed attempts' 'SF-CI-MATRIX'
+        Reject {Assert-PublicCiAggregate $remaining $commit 'synthetic' '2' -BaseCommit $inventoryBase} 'missing job from mixed attempts' 'SF-CI-MATRIX'
         $duplicate=$jobs.Clone();$duplicate[$index]=$jobs[($index+1)%3]
-        Reject {Assert-PublicCiAggregate $duplicate $commit 'synthetic' '2'} 'duplicate job from mixed attempts' 'SF-CI-MATRIX'
+        Reject {Assert-PublicCiAggregate $duplicate $commit 'synthetic' '2' -BaseCommit $inventoryBase} 'duplicate job from mixed attempts' 'SF-CI-MATRIX'
     }
-    Reject {Assert-PublicCiAggregate $jobs[0..1] $commit 'synthetic' '1'} 'missing job'
-    Reject {Assert-PublicCiAggregate @($jobs[0],$jobs[0],$jobs[2]) $commit 'synthetic' '1'} 'duplicate matrix job'
-    foreach($state in @('failure','skipped','cancelled','unknown')){$jobs[0].result=$state;Reject {Assert-PublicCiAggregate $jobs $commit 'synthetic' '1'} ('job '+$state)};$jobs[0].result='success'
-    $jobs[0].commit='c'*40;Reject {Assert-PublicCiAggregate $jobs $commit 'synthetic' '1'} 'wrong commit';$jobs[0].commit=$commit
-    $jobs[0].runId='other';Reject {Assert-PublicCiAggregate $jobs $commit 'synthetic' '1'} 'wrong campaign';$jobs[0].runId='synthetic'
-    $jobs[0].cleanup='Failed';Reject {Assert-PublicCiAggregate $jobs $commit 'synthetic' '1'} 'cleanup failure';$jobs[0].cleanup='Completed'
-    $saved=$jobs[0].suites;$jobs[0].suites=$saved[0..9];Reject {Assert-PublicCiAggregate $jobs $commit 'synthetic' '1'} 'missing suite';$jobs[0].suites=$saved
+    Reject {Assert-PublicCiAggregate $jobs[0..1] $commit 'synthetic' '1' -BaseCommit $inventoryBase} 'missing job'
+    Reject {Assert-PublicCiAggregate @($jobs[0],$jobs[0],$jobs[2]) $commit 'synthetic' '1' -BaseCommit $inventoryBase} 'duplicate matrix job'
+    foreach($state in @('failure','skipped','cancelled','unknown')){$jobs[0].result=$state;Reject {Assert-PublicCiAggregate $jobs $commit 'synthetic' '1' -BaseCommit $inventoryBase} ('job '+$state)};$jobs[0].result='success'
+    $jobs[0].commit='c'*40;Reject {Assert-PublicCiAggregate $jobs $commit 'synthetic' '1' -BaseCommit $inventoryBase} 'wrong commit';$jobs[0].commit=$commit
+    $jobs[0].runId='other';Reject {Assert-PublicCiAggregate $jobs $commit 'synthetic' '1' -BaseCommit $inventoryBase} 'wrong campaign';$jobs[0].runId='synthetic'
+    $jobs[0].cleanup='Failed';Reject {Assert-PublicCiAggregate $jobs $commit 'synthetic' '1' -BaseCommit $inventoryBase} 'cleanup failure';$jobs[0].cleanup='Completed'
+    $saved=$jobs[0].suites;$jobs[0].suites=$saved[0..9];Reject {Assert-PublicCiAggregate $jobs $commit 'synthetic' '1' -BaseCommit $inventoryBase} 'missing suite';$jobs[0].suites=$saved
     $suite=$jobs[0].suites[0];$path=Join-Path $jobs[0].root ('offline/'+$suite.assembly+'.trx');$bytes=[IO.File]::ReadAllBytes($path)
-    [IO.File]::Delete($path);Reject {Assert-PublicCiAggregate $jobs $commit 'synthetic' '1'} 'missing TRX';[IO.File]::WriteAllBytes($path,$bytes)
+    [IO.File]::Delete($path);Reject {Assert-PublicCiAggregate $jobs $commit 'synthetic' '1' -BaseCommit $inventoryBase} 'missing TRX';[IO.File]::WriteAllBytes($path,$bytes)
     $base=Read-PublicPostgreSqlTrxBytes $bytes;$names=$suite.inventory
     foreach($case in @('missing','duplicate','extra','failed','skipped','counter','identity','time','namespace')){
         $doc=$base.CloneNode($true);$result=$doc.SelectSingleNode("//*[local-name()='UnitTestResult']");$caseNames=$names.Clone()
@@ -849,3 +867,4 @@ try{
     [IO.File]::Delete((Join-Path $pg 'native/p03.trx'));Reject {Assert-PublicCiPostgreSql $pg $commit} 'missing shard TRX'
 }finally{Remove-PublicCiOwnedDirectory $temporary}
 Write-Output ('Public CI checks: '+$script:checks+' Passed; offline synthetic proof only.')
+& (Join-Path $RepositoryRoot 'tests/PublicCi/Test-OfflineInventory.ps1') -RepositoryRoot $RepositoryRoot

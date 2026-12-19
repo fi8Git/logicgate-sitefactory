@@ -1768,14 +1768,20 @@ Pour une validation complète isolée, locale et sans PostgreSQL, utiliser un
 dossier de preuves neuf et l’identité du repository public:
 
 ```powershell
-pwsh -NoProfile -File scripts/public-ci/Invoke-PublicCi.ps1 -Mode Offline -PublicRepository fi8Git/logicgate-sitefactory -ProofDirectory ./artifacts/public-ci-local-proof
+pwsh -NoProfile -File scripts/public-ci/Invoke-PublicCi.ps1 -Mode Offline -PublicRepository fi8Git/logicgate-sitefactory -BaseCommit '<SHA_COMPLET_DE_LA_BASE>' -ProofDirectory ./artifacts/public-ci-local-proof
 ```
 
+Remplacer le marqueur par le SHA complet de la référence choisie.
 Le dossier ne doit pas déjà exister. Le harnais vérifie le checkout et son SHA,
 les 23 projets et les entrées autorisées avant copie dans un scratch possédé,
 extérieur au Git source. Il vérifie les octets copiés, utilise un cache NuGet
 neuf, puis exécute restore verrouillé, guards, format, build, contrôle des
-symboles/binaires, discovery et onze suites offline. Aucun PostgreSQL n’est lancé.
+symboles/binaires, discovery et onze suites offline. La référence doit être un
+commit ancêtre exact, disponible localement et distinct du candidat : son restore,
+build et sa discovery sont isolés, sans exécution de ses tests. Voir les règles de
+[comparaison et déclarations exceptionnelles](scripts/public-ci/README.md#offline-inventory).
+L’ajout de tests offline réussis ne demande aucun ajustement de compteurs CI.
+Aucun PostgreSQL n’est lancé.
 La preuve SourceLink porte sur les PDB réellement produits et leur mapping;
 un passage local ne prouve pas l’autre OS ni un résultat GitHub Actions.
 Voir le [contrat CI](scripts/public-ci/README.md) pour provenance, diagnostics
@@ -1897,8 +1903,8 @@ isolés et provenance. Aucun accès, secret, package ou source propriétaire req
 
 | Preuve | Exigence |
 |---|---|
-| Windows | 11 suites, 3 080 Passed, 11 TRX |
-| Linux | Même inventaire, 3 080 Passed, 11 TRX |
+| Windows | 11 suites, tous les tests découverts Passed, 11 TRX ; comparaison à la base Git |
+| Linux | Même contrôle exhaustif sur la plateforme Linux, 11 TRX |
 | PostgreSQL | 20 Facts Infrastructure + 3 Hosts, 5 shards, 5 TRX |
 | P03 | 32 × 24 = 768/768 HTTP 200, 256 par route, zéro HTTP 503 |
 | Ensemble | SourceLink VERIFIED, 27 TRX, checksums, cleanup et agrégation conformes |
