@@ -21,8 +21,8 @@ sans doubler les checks automatiques d’une PR.
 
 | Job exécuté | Preuve exigée |
 |---|---|
-| Public offline / Windows | Onze suites, 3 080 Passed, onze TRX |
-| Public offline / Linux | Le même inventaire, 3 080 Passed, onze TRX |
+| Public offline / Windows | Onze suites, tous les tests découverts Passed, onze TRX ; comparaison à la base Git |
+| Public offline / Linux | Le même contrôle exhaustif sur Linux, onze TRX |
 | Public PostgreSQL REQUIRED / Linux | 23 Facts réels sur cinq shards, cinq TRX ; P03 768/768 HTTP 200 |
 | Require complete public proof | Agrégation des trois rapports : SourceLink VERIFIED, 27 TRX, provenance, inventaires et cleanup conformes |
 
@@ -34,7 +34,9 @@ distincts. La solution [SiteFactory.slnx](../../SiteFactory.slnx) contient
 déclarée n’est pas une mesure du SDK ou du runtime effectivement chargé.
 Une version requise impossible à installer doit faire échouer le job.
 
-Ces nombres sont les exigences des inventaires fermés, pas des résultats d’une
+Les nombres de projets, TRX et scénarios PostgreSQL définissent le contrat technique ;
+le nombre de tests métier offline est découvert, sans seuil numérique à maintenir.
+Ces exigences ne sont pas des résultats d’une
 nouvelle exécution documentaire. Le [README](../../README.md#ci-limites-et-publication)
 et [CONTRIBUTING](../../CONTRIBUTING.md#321-checks-attendus) donnent une référence
 publique acquise avec son run, sa tentative et son SHA. Une preuve locale Windows
@@ -60,7 +62,11 @@ contre PostgreSQL Linux ne certifie pas une exécution .NET Linux distante.
   des binaires, des symboles et des dépendances autorisées. Versions et sources
   NuGet restent explicites, centralisées et verrouillées ; une dérive de lock
   exige une modification revue. Un build Debug ne prouve pas une release.
-- Les comptes offline par projet sont figés ; les identités du build viennent
+- Les identités offline du candidat et du commit exact de base sont découvertes ;
+  les ajouts réussis sont acceptés sans modifier la CI. Les disparitions et
+  renommages exigent une déclaration exacte, justifiée et revue dans la PR.
+  Les multiplicités sont conservées. Voir le [contrat](../../scripts/public-ci/README.md#offline-inventory).
+  Les identités du build viennent
   de sa discovery, après recoupement/exclusion des Facts PostgreSQL attendus. Les
   TRX sont comparés à cette discovery, pas utilisés comme leur propre oracle.
   L’inventaire PostgreSQL conserve ses 23 identités fermées explicites.

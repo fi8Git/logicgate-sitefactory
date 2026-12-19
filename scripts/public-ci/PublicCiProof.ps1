@@ -4,9 +4,9 @@ Set-StrictMode -Version Latest
 
 function Get-PublicCiProjects {
     $production=@('Application','Cli','Domain','Infrastructure','Infrastructure.PostgreSql','Migrator','ModuleSdk','Modules.Documentation','Runtime','Runtime.AspNetCore','Runtime.Contracts','Runtime.Hosting')
-    $offline=[ordered]@{Application=716;Cli=172;Domain=65;Infrastructure=1150;'Infrastructure.PostgreSql'=510;ModuleSdk=132;'Runtime.Contracts'=105;'Runtime.AspNetCore'=53;'Runtime.Hosting'=52;'Runtime.PostgreSql.Hosts'=70;Runtime=55}
+    $offline=@('Application','Cli','Domain','Infrastructure','Infrastructure.PostgreSql','ModuleSdk','Runtime.Contracts','Runtime.AspNetCore','Runtime.Hosting','Runtime.PostgreSql.Hosts','Runtime')
     foreach($name in $production){$assembly='LogicGate.SiteFactory.'+$name;[pscustomobject]@{Assembly=$assembly;Path="src/$assembly/$assembly.csproj";Offline=0}}
-    foreach($name in $offline.Keys){$assembly='LogicGate.SiteFactory.'+$name+'.Tests';[pscustomobject]@{Assembly=$assembly;Path="tests/$assembly/$assembly.csproj";Offline=$offline[$name]}}
+    foreach($name in $offline){$assembly='LogicGate.SiteFactory.'+$name+'.Tests';[pscustomobject]@{Assembly=$assembly;Path="tests/$assembly/$assembly.csproj";Offline=$true}}
 }
 
 function Remove-PublicCiOwnedDirectory([string]$Path) {
@@ -19,16 +19,34 @@ function Remove-PublicCiOwnedDirectory([string]$Path) {
     if([IO.Path]::Exists($full)){throw 'SF-CI-CLEANUP'}
 }
 
-function Invoke-PublicCiGit([string]$Root,[string[]]$Arguments) {
-    $output=@(& git -C $Root @Arguments 2>$null)
-    if($LASTEXITCODE -ne 0){throw 'SF-CI-GIT'}
-    $output
+function Invoke-PublicCiGit([string]$Root,[string[]]$Arguments,[string[]]$StandardInput) {
+    $saved=@{}
+    foreach($entry in @(Get-ChildItem Env:GIT_*)){$saved[$entry.Name]=$entry.Value;Remove-Item -LiteralPath ('Env:'+$entry.Name)}
+    try{
+        $actual=@(& git --no-replace-objects -c ('safe.directory='+[IO.Path]::GetFullPath($Root)) -C $Root rev-parse --show-toplevel 2>$null)
+        if($LASTEXITCODE -ne 0 -or $actual.Count -ne 1 -or ![IO.Path]::GetFullPath($actual[0]).Equals([IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($Root)),$(if($IsWindows){[StringComparison]::OrdinalIgnoreCase}else{[StringComparison]::Ordinal}))){throw 'SF-CI-GIT'}
+        $OutputEncoding=[Text.UTF8Encoding]::new($false)
+        $output=if($PSBoundParameters.ContainsKey('StandardInput')){@($StandardInput|& git --no-replace-objects -c ('safe.directory='+[IO.Path]::GetFullPath($Root)) -C $Root @Arguments 2>$null)}else{@(& git --no-replace-objects -c ('safe.directory='+[IO.Path]::GetFullPath($Root)) -C $Root @Arguments 2>$null)}
+        if($LASTEXITCODE -ne 0){throw 'SF-CI-GIT'}
+        $output
+    }finally{foreach($key in $saved.Keys){[Environment]::SetEnvironmentVariable($key,$saved[$key])}}
 }
 
-function Initialize-PublicCiGitMetadata([string]$Checkout,[string]$Work,[string]$Repository,[string]$Commit) {
+function Get-PublicCiCommitParents([string]$Root,[string]$Commit) {
+    if($Commit -cnotmatch '^[0-9a-f]{40}$' -or ((Invoke-PublicCiGit $Root @('cat-file','-t',$Commit)) -join '') -cne 'commit'){throw 'SF-CI-BASE'}
+    foreach($line in @(Invoke-PublicCiGit $Root @('cat-file','-p',$Commit))){
+        if(!$line){break}
+        if($line -cmatch '^parent ([0-9a-f]{40})$'){$Matches[1]}
+    }
+}
+
+function Initialize-PublicCiGitMetadata([string]$Checkout,[string]$Work,[string]$Repository,[string]$Commit,[switch]$Reference) {
     if($Commit -cnotmatch '^[0-9a-f]{40}$' -or $Repository -cnotmatch '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'){throw 'SF-CI-PROVENANCE'}
     $head=(Invoke-PublicCiGit $Checkout @('rev-parse','HEAD')) -join ''
-    if($head -cne $Commit){throw 'SF-CI-REVISION'}
+    if($Reference){
+        [void]@(Get-PublicCiCommitParents $Checkout $Commit)
+        [void](Invoke-PublicCiGit $Checkout @('merge-base','--is-ancestor',$Commit,$head))
+    }elseif($head -cne $Commit){throw 'SF-CI-REVISION'}
     $origin=(Invoke-PublicCiGit $Checkout @('remote','get-url','origin')) -join ''
     $url='https://github.com/'+$Repository
     if($origin -cne $url -and $origin -cne ($url+'.git')){throw 'SF-CI-REPOSITORY'}
@@ -43,13 +61,13 @@ function Initialize-PublicCiGitMetadata([string]$Checkout,[string]$Work,[string]
     # global/private config, hooks or links to the checkout's .git are copied.
     # The enclosing owned scratch cleanup removes these two temporary files.
     [void][IO.Directory]::CreateDirectory($metadata)
-    [IO.File]::WriteAllText((Join-Path $metadata 'HEAD'),$head+"`n",[Text.UTF8Encoding]::new($false))
+    [IO.File]::WriteAllText((Join-Path $metadata 'HEAD'),$Commit+"`n",[Text.UTF8Encoding]::new($false))
     [IO.File]::WriteAllText((Join-Path $metadata 'config'),('[remote "origin"]'+"`n"+'url = '+$url+"`n"),[Text.UTF8Encoding]::new($false))
 }
 
 function Get-PublicCiSourcePaths([string]$Root) {
-    & git -C $Root rev-parse --show-toplevel *> $null
-    $paths=if($LASTEXITCODE -eq 0){@(Invoke-PublicCiGit $Root @('ls-files','--cached','--others','--exclude-standard'))}else{@(Get-ChildItem -LiteralPath $Root -Recurse -File -Force|Where-Object FullName -notmatch '[\\/](bin|obj|\.git)[\\/]'|ForEach-Object {[IO.Path]::GetRelativePath($Root,$_.FullName).Replace('\','/')})}
+    $checkout=$false;try{[void](Invoke-PublicCiGit $Root @('rev-parse','--show-toplevel'));$checkout=$true}catch{if(Test-Path (Join-Path $Root '.git/objects')){throw}}
+    $paths=if($checkout){@(Invoke-PublicCiGit $Root @('ls-files','--cached','--others','--exclude-standard'))}else{@(Get-ChildItem -LiteralPath $Root -Recurse -File -Force|Where-Object FullName -notmatch '[\\/](bin|obj|\.git)[\\/]'|ForEach-Object {[IO.Path]::GetRelativePath($Root,$_.FullName).Replace('\','/')})}
     # A complete public checkout must fail closed before the isolated copy;
     # unknown projects must never disappear through source selection.
     $projects=@(Get-PublicCiProjects)
@@ -62,6 +80,7 @@ function Get-PublicCiSourcePaths([string]$Root) {
     $selected=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     $roots=@('tests/PostgreSql/Public/','tests/fixtures/public/','templates/documentation-minimal/')
     $fixed=@('SiteFactory.slnx','global.json','Directory.Build.props','Directory.Packages.props','NuGet.config','.editorconfig','.gitignore','.gitattributes','.github/workflows/ci.yml','scripts/public-ci/Invoke-PublicCi.ps1','scripts/public-ci/PublicCiProof.ps1','tests/PublicCi/Test-PublicCi.ps1')
+    $optional=@('scripts/public-ci/OfflineInventoryProof.ps1','tests/PublicCi/Test-OfflineInventory.ps1','tests/PublicCi/offline-inventory-changes.json')
     foreach($project in $projects){
         $directory=$project.Path.Substring(0,$project.Path.LastIndexOf('/')+1)
         $projectFile=Join-Path $Root $project.Path
@@ -77,7 +96,7 @@ function Get-PublicCiSourcePaths([string]$Root) {
         }
     }
     foreach($path in $paths){
-        if($fixed -ccontains $path -or @($roots|Where-Object {$path.StartsWith($_,[StringComparison]::Ordinal)}).Count){[void]$selected.Add($path)}
+        if($fixed -ccontains $path -or $optional -ccontains $path -or @($roots|Where-Object {$path.StartsWith($_,[StringComparison]::Ordinal)}).Count){[void]$selected.Add($path)}
     }
     foreach($path in $selected){
         if($path -match '(^|/)(bin|obj|\.git)(/|$)|(^|/)\.\.(/|$)|[\\\r\n*?\[\]]'){throw 'SF-CI-SCOPE'}
@@ -224,10 +243,10 @@ function Get-PublicCiArchivedCaseName($Row) {
 
 function Get-PublicCiOfflineFailureDiagnostic([string]$TrxPath,[string[]]$Expected,[string]$Assembly,[Nullable[int]]$ExitCode) {
     $project=@(Get-PublicCiProjects | Where-Object {$_.Offline -gt 0 -and $_.Assembly -ceq $Assembly})
-    if($project.Count -ne 1 -or $Expected.Count -ne $project[0].Offline){throw 'SF-CI-INVENTORY'}
+    if($project.Count -ne 1 -or !$Expected.Count){throw 'SF-CI-INVENTORY'}
     # Observation only: never a complete/successful TRX proof. Missing values
     # stay unknown. No XML, streams, exception text or attachments are exported.
-    $diagnostic=[ordered]@{schemaVersion=1;kind='OfflineFailure';suite=$project[0].Assembly;expectedCount=$project[0].Offline;processExitCode=$ExitCode;status='FAILED';completeProof=$false;trx='Missing';counters=$null;observedResults=$null;outcomes=$null;failedCases=@();unidentifiedFailedResults=$null}
+    $diagnostic=[ordered]@{schemaVersion=1;kind='OfflineFailure';suite=$project[0].Assembly;expectedCount=$Expected.Count;processExitCode=$ExitCode;status='FAILED';completeProof=$false;trx='Missing';counters=$null;observedResults=$null;outcomes=$null;failedCases=@();unidentifiedFailedResults=$null}
     if(![IO.Path]::Exists($TrxPath)){return $diagnostic}
     $diagnostic.trx='Invalid'
     try{
@@ -556,10 +575,11 @@ function Assert-PublicCiPostgreSql([string]$Root,[string]$Commit) {
     return $manifest.campaignId
 }
 
-function Assert-PublicCiAggregate([object[]]$Jobs,[string]$Commit,[string]$RunId,[string]$Attempt) {
+function Assert-PublicCiAggregate([object[]]$Jobs,[string]$Commit,[string]$RunId,[string]$Attempt,[string]$BaseCommit) {
     if($Jobs.Count -ne 3 -or !(Assert-PublicPostgreSqlExact @($Jobs.name) @('Windows','Linux','PostgreSql'))){throw 'SF-CI-MATRIX'}
     $currentAttempt=0L
     if(![long]::TryParse($Attempt,[Globalization.NumberStyles]::None,[Globalization.CultureInfo]::InvariantCulture,[ref]$currentAttempt) -or $currentAttempt -le 0){throw 'SF-CI-JOB'}
+    $peer=$null
     foreach($job in $Jobs){
         # A workflow rerun can retain successful jobs from earlier attempts.
         # Keep their original provenance and validate their complete proof below.
@@ -573,15 +593,27 @@ function Assert-PublicCiAggregate([object[]]$Jobs,[string]$Commit,[string]$RunId
             [void](Assert-PublicCiPostgreSql $job.campaign $Commit);continue
         }
         $projects=@(Get-PublicCiProjects|Where-Object Offline -gt 0)
+        $inventoryPath=Resolve-PublicPostgreSqlEvidencePath $job.root 'inventory.json'
+        if((Get-FileHash -LiteralPath $inventoryPath).Hash -cne $job.inventorySha256 -or [IO.FileInfo]::new($inventoryPath).Length -gt 4194304){throw 'SF-CI-INVENTORY'}
+        $inventory=ConvertFrom-PublicCiInventoryJson ([IO.File]::ReadAllBytes($inventoryPath)) 4194304 'SF-CI-INVENTORY'
+        Assert-PublicCiInventoryProof $inventory $Commit $BaseCommit
+        # The former fixed suite counts applied to both platforms. Compare the
+        # actual multisets, including assembly ownership, without transport IDs.
+        if($null -ne $peer){
+            foreach($side in @('baseline','candidate')){
+                if(!(Test-PublicCiInventoryEqual @($inventory[$side].cases) @($peer[$side].cases))){throw 'SF-CI-INVENTORY'}
+            }
+        }
+        $peer=$inventory
         if($job.suites.Count -ne 11 -or !(Assert-PublicPostgreSqlExact @($job.suites.assembly) @($projects.Assembly))){throw 'SF-CI-SUITES'}
         foreach($project in $projects){
             $suite=@($job.suites|Where-Object assembly -ceq $project.Assembly)[0]
             $path=Join-Path $job.root ('offline/'+$project.Assembly+'.trx')
-            if($suite.passed -ne $project.Offline -or (Get-FileHash -LiteralPath $path).Hash -cne $suite.sha256){throw 'SF-CI-TRX'}
-            $document=Read-PublicPostgreSqlTrxBytes ([IO.File]::ReadAllBytes($path))
-            if($suite.inventory.Count -ne $project.Offline){throw 'SF-CI-INVENTORY'}
+            $expected=@($inventory.candidate|Where-Object assembly -ceq $project.Assembly)[0].cases
+            if($suite.passed -ne $expected.Count -or (Get-FileHash -LiteralPath $path).Hash -cne $suite.sha256){throw 'SF-CI-TRX'}
+            if($suite.inventory.Count -ne $expected.Count -or !(Test-PublicCiInventoryEqual @(ConvertTo-PublicCiInventory $suite.inventory $project.Assembly -Archived) $expected)){throw 'SF-CI-INVENTORY'}
             $validated=Assert-PublicCiOfflineTrx ([IO.File]::ReadAllBytes($path)) $suite.inventory $project.Assembly ([DateTimeOffset]$suite.start) ([DateTimeOffset]$suite.finish) -Archived
-            if($validated.Count -ne $project.Offline){throw 'SF-CI-INVENTORY'}
+            if($validated.Count -ne $expected.Count){throw 'SF-CI-INVENTORY'}
         }
         if(@(Get-ChildItem (Join-Path $job.root 'offline') -Filter '*.trx').Count -ne 11){throw 'SF-CI-SUITES'}
     }

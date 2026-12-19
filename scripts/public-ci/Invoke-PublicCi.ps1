@@ -7,12 +7,16 @@ param(
     [string]$RunId=$env:GITHUB_RUN_ID,
     [string]$Attempt=$env:GITHUB_RUN_ATTEMPT,
     [string]$PublicRepository,
-    [string]$NeedsJson
+    [string]$NeedsJson,
+    [string]$BaseCommit,
+    [string]$EventName=$env:GITHUB_EVENT_NAME,
+    [string]$EventPath=$env:GITHUB_EVENT_PATH
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$false
 . (Join-Path $PSScriptRoot 'PublicCiProof.ps1')
+. (Join-Path $PSScriptRoot 'OfflineInventoryProof.ps1')
 $RepositoryRoot=[IO.Path]::GetFullPath($RepositoryRoot)
 if(!$ExpectedCommit){$ExpectedCommit=(Invoke-PublicCiGit $RepositoryRoot @('rev-parse','HEAD')) -join ''}
 if($ExpectedCommit -cnotmatch '^[0-9a-f]{40}$' -or ($PublicRepository -and $PublicRepository -cnotmatch '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$')){throw 'SF-CI-PROVENANCE'}
@@ -20,54 +24,21 @@ if(!$RunId){$RunId=[Guid]::NewGuid().ToString('N')}
 if(!$Attempt){$Attempt='1'}
 if(!$ProofDirectory){throw 'SF-CI-PROOF-DIRECTORY'}
 $ProofDirectory=[IO.Path]::GetFullPath($ProofDirectory)
-if($Mode -ceq 'Aggregate'){
-    $needs=$NeedsJson|ConvertFrom-Json -AsHashtable
-    if(!(Assert-PublicPostgreSqlExact @($needs.Keys) @('public','postgresql')) -or $needs.public.result -cne 'success' -or $needs.postgresql.result -cne 'success'){throw 'SF-CI-JOB'}
-    $jobs=@(foreach($directory in Get-ChildItem -LiteralPath $ProofDirectory -Directory){
-        $job=[IO.File]::ReadAllText((Join-Path $directory.FullName 'report.json'))|ConvertFrom-Json -AsHashtable
-        $job.result=if($job.name -ceq 'PostgreSql'){$needs.postgresql.result}else{$needs.public.result}
-        $job.root=$directory.FullName
-        if($job.name -ceq 'PostgreSql'){
-            if($job.campaign -cnotmatch '^pg-proof-[0-9a-f]{32}$'){throw 'SF-CI-PROVENANCE'}
-            $job.campaign=Join-Path $directory.FullName $job.campaign
+function Get-CiReference {
+    $event=$null
+    try{
+        if($EventName){
+            if(!$EventPath -or $env:GITHUB_SHA -cne $ExpectedCommit -or [IO.FileInfo]::new($EventPath).Length -gt 33554432){throw 'SF-CI-BASE'}
+            $event=[IO.File]::ReadAllText($EventPath)|ConvertFrom-Json -AsHashtable
         }
-        $job
-    })
-    Assert-PublicCiAggregate $jobs $ExpectedCommit $RunId $Attempt
-    Write-Output 'SF-CI-PASSED Windows/Linux offline proofs, SourceLink and all23 real PostgreSQL Facts verified; P03-F1 remains OPEN/UNKNOWN.'
-    exit 0
-}
-if(Test-Path -LiteralPath $ProofDirectory){throw 'SF-CI-PROVENANCE Fresh proof directory required.'}
-[void][IO.Directory]::CreateDirectory($ProofDirectory)
-$scratch=Join-Path ([IO.Path]::GetTempPath()) ('sitefactory-public-ci-'+[Guid]::NewGuid().ToString('N'))
-$work=Join-Path $scratch 'source'
-$scratchOwned=$false
-$name=if($Mode -ceq 'PostgreSql'){'PostgreSql'}elseif($IsWindows){'Windows'}else{'Linux'}
-$report=[ordered]@{schemaVersion=1;name=$name;commit=$ExpectedCommit;runId=$RunId;attempt=$Attempt;status='FAILED';code='SF-CI-INCOMPLETE';phase='COPY';sourceLink='PENDING';cleanup='NotObserved';suites=@();campaign=$null;timings=@()}
-$phaseTimer=[Diagnostics.Stopwatch]::StartNew()
-$environment=@{}
-foreach($key in @('GIT_DIR','GIT_WORK_TREE','GIT_COMMON_DIR','NUGET_PACKAGES','SITEFACTORY_TEST_PUBLIC_REPOSITORY','DOTNET_CLI_USE_MSBUILD_SERVER','MSBUILDDISABLENODEREUSE')){
-    $environment[$key]=[Environment]::GetEnvironmentVariable($key)
-}
-function Save-CiReport {
-    [IO.File]::WriteAllText((Join-Path $ProofDirectory 'report.json'),($report|ConvertTo-Json -Depth 12),[Text.UTF8Encoding]::new($false))
-}
-function Complete-CiTiming {
-    param([ValidateSet('COPY','COMPOSITION','RESTORE','GUARDS','FORMAT','BUILD','SYMBOLS','BINARIES','DISCOVERY','TEST','POSTGRESQL','AUDIT','CLEANUP')][string]$Phase=$report.phase)
-    $report.timings+=@{phase=$Phase;durationMs=[Math]::Round($phaseTimer.Elapsed.TotalMilliseconds,3)}
-    $phaseTimer.Restart()
-}
-function Set-CiPhase {
-    param([ValidateSet('COPY','COMPOSITION','RESTORE','GUARDS','FORMAT','BUILD','SYMBOLS','BINARIES','DISCOVERY','TEST','POSTGRESQL','AUDIT','CLEANUP')][string]$Phase)
-    Complete-CiTiming
-    $report.phase=$Phase.ToUpperInvariant()
-    Save-CiReport
+        Resolve-PublicCiReference $RepositoryRoot $ExpectedCommit $PublicRepository $EventName $event $env:GITHUB_REF $BaseCommit
+    }catch{throw 'SF-CI-BASE'}
 }
 function Get-CiFailureCode([Management.Automation.ErrorRecord]$Failure) {
     # Publish only exact codes owned by this proof. Never forward exception text,
     # a matching prefix with a provider suffix, or an untrusted tool message.
     $codes=@(
-        'SF-CI-ARCHIVE','SF-CI-BINARY','SF-CI-BINARY-REFERENCE','SF-CI-CASE-IDENTITY',
+        'SF-CI-ARCHIVE','SF-CI-BASE','SF-CI-CHANGES','SF-CI-REMOVED','SF-CI-BINARY','SF-CI-BINARY-REFERENCE','SF-CI-CASE-IDENTITY',
         'SF-CI-CLEANUP','SF-CI-COMPOSITION','SF-CI-COPY','SF-CI-COUNTERS',
         'SF-CI-CYCLE','SF-CI-DISCOVERY','SF-CI-DOTNET','SF-CI-GIT','SF-CI-GUARDS',
         'SF-CI-IDENTITY','SF-CI-INCOMING','SF-CI-INCOMPLETE','SF-CI-INVENTORY',
@@ -86,6 +57,53 @@ function Get-CiFailureCode([Management.Automation.ErrorRecord]$Failure) {
     if($codes -ccontains $Failure.Exception.Message){return $Failure.Exception.Message}
     return 'SF-CI-FAILED'
 }
+if($Mode -ceq 'Aggregate'){
+    try{
+    $BaseCommit=Get-CiReference
+    $needs=$NeedsJson|ConvertFrom-Json -AsHashtable
+    if(!(Assert-PublicPostgreSqlExact @($needs.Keys) @('public','postgresql')) -or $needs.public.result -cne 'success' -or $needs.postgresql.result -cne 'success'){throw 'SF-CI-JOB'}
+    $jobs=@(foreach($directory in Get-ChildItem -LiteralPath $ProofDirectory -Directory){
+        $job=[IO.File]::ReadAllText((Join-Path $directory.FullName 'report.json'))|ConvertFrom-Json -AsHashtable
+        $job.result=if($job.name -ceq 'PostgreSql'){$needs.postgresql.result}else{$needs.public.result}
+        $job.root=$directory.FullName
+        if($job.name -ceq 'PostgreSql'){
+            if($job.campaign -cnotmatch '^pg-proof-[0-9a-f]{32}$'){throw 'SF-CI-PROVENANCE'}
+            $job.campaign=Join-Path $directory.FullName $job.campaign
+        }
+        $job
+    })
+    Assert-PublicCiAggregate $jobs $ExpectedCommit $RunId $Attempt $BaseCommit
+    Write-Output 'SF-CI-PASSED Windows/Linux offline proofs, SourceLink and all23 real PostgreSQL Facts verified; P03-F1 remains OPEN/UNKNOWN.'
+    exit 0
+    }catch{[Console]::Error.WriteLine((Get-CiFailureCode $_)+' phase=AGGREGATE; proof refused.');exit 1}
+}
+if(Test-Path -LiteralPath $ProofDirectory){throw 'SF-CI-PROVENANCE Fresh proof directory required.'}
+[void][IO.Directory]::CreateDirectory($ProofDirectory)
+$scratch=Join-Path ([IO.Path]::GetTempPath()) ('sitefactory-public-ci-'+[Guid]::NewGuid().ToString('N'))
+$work=Join-Path $scratch 'source'
+$scratchOwned=$false
+$name=if($Mode -ceq 'PostgreSql'){'PostgreSql'}elseif($IsWindows){'Windows'}else{'Linux'}
+$report=[ordered]@{schemaVersion=1;name=$name;commit=$ExpectedCommit;runId=$RunId;attempt=$Attempt;status='FAILED';code='SF-CI-INCOMPLETE';phase='COPY';sourceLink='PENDING';cleanup='NotObserved';suites=@();campaign=$null;timings=@()}
+$phaseTimer=[Diagnostics.Stopwatch]::StartNew()
+$environment=@{}
+foreach($key in @('GIT_DIR','GIT_WORK_TREE','GIT_COMMON_DIR','NUGET_PACKAGES','SITEFACTORY_TEST_PUBLIC_REPOSITORY','DOTNET_CLI_USE_MSBUILD_SERVER','MSBUILDDISABLENODEREUSE')+@(Get-ChildItem Env:GIT_*|ForEach-Object Name)){
+    $environment[$key]=[Environment]::GetEnvironmentVariable($key)
+}
+function Save-CiReport {
+    [IO.File]::WriteAllText((Join-Path $ProofDirectory 'report.json'),($report|ConvertTo-Json -Depth 12),[Text.UTF8Encoding]::new($false))
+}
+function Complete-CiTiming {
+    param([ValidateSet('COPY','COMPOSITION','RESTORE','GUARDS','FORMAT','BUILD','SYMBOLS','BINARIES','REFERENCE','REFERENCE_RESTORE','REFERENCE_BUILD','REFERENCE_DISCOVERY','DISCOVERY','TEST','POSTGRESQL','AUDIT','CLEANUP')][string]$Phase=$report.phase)
+    $report.timings+=@{phase=$Phase;durationMs=[Math]::Round($phaseTimer.Elapsed.TotalMilliseconds,3)}
+    $phaseTimer.Restart()
+}
+function Set-CiPhase {
+    param([ValidateSet('COPY','COMPOSITION','RESTORE','GUARDS','FORMAT','BUILD','SYMBOLS','BINARIES','REFERENCE','REFERENCE_RESTORE','REFERENCE_BUILD','REFERENCE_DISCOVERY','DISCOVERY','TEST','POSTGRESQL','AUDIT','CLEANUP')][string]$Phase)
+    Complete-CiTiming
+    $report.phase=$Phase.ToUpperInvariant()
+    Save-CiReport
+}
+
 function Run-CiDotnet([string[]]$Arguments,[string]$Log,[switch]$ReturnExitCode) {
     & dotnet @Arguments *> (Join-Path $scratch $Log)
     $exitCode=$LASTEXITCODE
@@ -94,7 +112,7 @@ function Run-CiDotnet([string[]]$Arguments,[string]$Log,[switch]$ReturnExitCode)
 }
 function Invoke-CiOfflineSuite($Project,[string[]]$Expected) {
     $known=@(Get-PublicCiProjects | Where-Object {$_.Offline -gt 0 -and $_.Assembly -ceq $Project.Assembly -and $_.Path -ceq $Project.Path})
-    if($known.Count -ne 1 -or $Expected.Count -ne $known[0].Offline){throw 'SF-CI-INVENTORY'}
+    if($known.Count -ne 1 -or !$Expected.Count){throw 'SF-CI-INVENTORY'}
     $started=[DateTimeOffset]::UtcNow
     $raw=Join-Path $scratch ($Project.Assembly+'.trx');$exitCode=$null
     try{
@@ -112,12 +130,26 @@ function Invoke-CiOfflineSuite($Project,[string[]]$Expected) {
         $executionFailure=$_
         $report.status='FAILED';$report.code=Get-CiFailureCode $executionFailure
         try{$report['failure']=Get-PublicCiOfflineFailureDiagnostic $raw $Expected $Project.Assembly $exitCode}catch{
-            $report['failure']=@{kind='OfflineFailure';suite=$known[0].Assembly;expectedCount=$known[0].Offline;status='FAILED';completeProof=$false;diagnostic='Unavailable';processExitCode=$exitCode}
+            $report['failure']=@{kind='OfflineFailure';suite=$known[0].Assembly;expectedCount=$Expected.Count;status='FAILED';completeProof=$false;diagnostic='Unavailable';processExitCode=$exitCode}
         }
         # A diagnostic persistence failure must neither hide the original
         # failure nor prevent the outer finally from cleaning owned resources.
         try{Save-CiReport}catch{}
         throw $executionFailure
+    }
+}
+function Get-CiOfflineDiscovery([string]$Root) {
+    $bridge=Join-Path $Root 'tests/LogicGate.SiteFactory.Infrastructure.PostgreSql.Tests/bin/Release/net10.0/LogicGate.SiteFactory.Infrastructure.PostgreSql.Tests.dll'
+    $partition=Read-PublicPostgreSqlPartition (Join-Path $Root 'tests/PostgreSql/Public/shards.json')
+    foreach($project in @(Get-PublicCiProjects|Where-Object Offline)){
+        $discovery=Invoke-PublicPostgreSqlProcess $bridge $Root 'dotnet' @('test',$project.Path,'--configuration','Release','--no-build','--no-restore','--list-tests') -TimeoutSeconds 180
+        Assert-PublicPostgreSqlProcess $discovery
+        $all=@(Get-PublicCiDiscoveredNames $discovery.Output $project.Assembly)
+        $excluded=@($partition.expectedTests|Where-Object assembly -ceq $project.Assembly|ForEach-Object fullyQualifiedName)
+        if(@($excluded|Where-Object {$all -cnotcontains $_}).Count){throw 'SF-CI-DISCOVERY'}
+        $names=@($all|Where-Object {$excluded -cnotcontains $_})
+        if(!$names.Count){throw 'SF-CI-DISCOVERY'}
+        @{assembly=$project.Assembly;names=$names;cases=@(ConvertTo-PublicCiInventory $names $project.Assembly)}
     }
 }
 function Set-CiGitProvenance {
@@ -132,8 +164,9 @@ try{
     if(Test-Path -LiteralPath $scratch){throw 'SF-CI-PROVENANCE'}
     [void][IO.Directory]::CreateDirectory($scratch)
     $scratchOwned=$true
+    if($Mode -ceq 'Offline'){$BaseCommit=Get-CiReference}
     [void][IO.Directory]::CreateDirectory($work)
-    foreach($key in @('GIT_DIR','GIT_WORK_TREE','GIT_COMMON_DIR')){Remove-Item -LiteralPath ('Env:\'+$key) -ErrorAction SilentlyContinue}
+    foreach($key in @(Get-ChildItem Env:GIT_*)){Remove-Item -LiteralPath ('Env:\'+$key.Name)}
     foreach($key in @(Get-ChildItem Env:|Where-Object Name -like 'SITEFACTORY_TEST_POSTGRES_*')){Remove-Item -LiteralPath ('Env:\'+$key.Name)}
     $parent=[IO.DirectoryInfo]::new($work)
     while($null -ne $parent){if((Test-Path (Join-Path $parent.FullName '.git')) -or ($parent.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'SF-CI-ISOLATION'};$parent=$parent.Parent}
@@ -185,15 +218,41 @@ try{
         $bridge=Join-Path $work 'tests/LogicGate.SiteFactory.Infrastructure.PostgreSql.Tests/bin/Release/net10.0/LogicGate.SiteFactory.Infrastructure.PostgreSql.Tests.dll'
         $partition=Read-PublicPostgreSqlPartition (Join-Path $work 'tests/PostgreSql/Public/shards.json')
         if($Mode -ceq 'Offline'){
+            Set-CiPhase 'REFERENCE'
+            $reference=Join-Path $scratch 'reference'
+            Export-PublicCiReference $RepositoryRoot $BaseCommit $reference (Join-Path $scratch 'reference.zip')
+            if($PublicRepository){Initialize-PublicCiGitMetadata $RepositoryRoot $reference $PublicRepository $BaseCommit -Reference}
+            $changes=@(Read-PublicCiInventoryChanges $work $reference $BaseCommit)
+            $env:NUGET_PACKAGES=Join-Path $scratch 'reference-packages'
+            $env:SITEFACTORY_TEST_PUBLIC_REPOSITORY=$reference
+            Push-Location $reference
+            try{
+                Set-CiPhase 'REFERENCE_RESTORE'
+                Run-CiDotnet @('restore','SiteFactory.slnx','--locked-mode','-nr:false') 'reference-restore.log'
+                Set-CiPhase 'REFERENCE_BUILD'
+                Run-CiDotnet @('build','SiteFactory.slnx','--configuration','Release','--no-restore','--disable-build-servers','-p:UseSharedCompilation=false') 'reference-build.log'
+                Set-CiPhase 'REFERENCE_DISCOVERY'
+                $baseline=@(Get-CiOfflineDiscovery $reference)
+            }finally{
+                Pop-Location
+                $env:NUGET_PACKAGES=Join-Path $scratch 'packages'
+                $env:SITEFACTORY_TEST_PUBLIC_REPOSITORY=$work
+            }
+            Set-CiPhase 'DISCOVERY'
+            $candidate=@(Get-CiOfflineDiscovery $work)
+            $inventory=@{schemaVersion=1;identity='display-sha256-multiset-v1';baseCommit=$BaseCommit;candidateCommit=$ExpectedCommit;
+                baseline=@($baseline|ForEach-Object {@{assembly=$_.assembly;cases=$_.cases}});
+                candidate=@($candidate|ForEach-Object {@{assembly=$_.assembly;cases=$_.cases}});changes=$changes}
+            # Retain bounded, argument-free differences even when comparison fails.
+            $inventoryPath=Join-Path $ProofDirectory 'inventory.json'
+            $inventoryJson=$inventory|ConvertTo-Json -Depth 10
+            if([Text.Encoding]::UTF8.GetByteCount($inventoryJson) -gt 4194304){throw 'SF-CI-INVENTORY'}
+            [IO.File]::WriteAllText($inventoryPath,$inventoryJson,[Text.UTF8Encoding]::new($false))
+            $report['inventorySha256']=(Get-FileHash -LiteralPath $inventoryPath).Hash
+            Save-CiReport
+            Assert-PublicCiInventoryProof $inventory $ExpectedCommit $BaseCommit
             foreach($project in @(Get-PublicCiProjects|Where-Object Offline -gt 0)){
-                Set-CiPhase 'DISCOVERY'
-                $discovery=Invoke-PublicPostgreSqlProcess $bridge $work 'dotnet' @('test',$project.Path,'--configuration','Release','--no-build','--no-restore','--list-tests') -TimeoutSeconds 180
-                Assert-PublicPostgreSqlProcess $discovery
-                $all=@($discovery.Output -split '\r?\n'|Where-Object {$_ -cmatch '^    LogicGate\.'}|ForEach-Object {$_.Trim()})
-                $excluded=@($partition.expectedTests|Where-Object assembly -ceq $project.Assembly|ForEach-Object fullyQualifiedName)
-                if(@($excluded|Where-Object {$all -cnotcontains $_}).Count){throw 'SF-CI-DISCOVERY'}
-                $expected=@($all|Where-Object {$excluded -cnotcontains $_})
-                if($expected.Count -ne $project.Offline){throw 'SF-CI-DISCOVERY'}
+                $expected=@($candidate|Where-Object assembly -ceq $project.Assembly)[0].names
                 Set-CiPhase 'TEST'
                 # R01 execution, bounded by the offline CI job; the P04 360s limit is for DB shards only.
                 Invoke-CiOfflineSuite $project $expected
