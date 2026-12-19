@@ -86,6 +86,15 @@ try{
     $changes=@(Read-PublicCiInventoryChanges $candidate $reference $base)
     Check ($changes.Count -eq 1 -and !$changes[0].ContainsKey('reason')) 'justification is validated but only its digest is published'
     Reject {Read-PublicCiInventoryChanges $candidate $reference ('d'*40)} 'active stale declaration rejected' 'SF-CI-CHANGES'
+    foreach($field in @('from','to')){
+        $bad=Copy-Proof $manifest;$bad.changes[0][$field]=@()
+        [IO.File]::WriteAllText($path,($bad|ConvertTo-Json -Depth 6))
+        Reject {Read-PublicCiInventoryChanges $candidate $reference $base} 'array cannot replace a declared identity' 'SF-CI-CHANGES'
+    }
+    $bad=Copy-Proof $manifest;$bad.baseCommit=@()
+    [IO.File]::WriteAllText($path,($bad|ConvertTo-Json -Depth 6))
+    Reject {Read-PublicCiInventoryChanges $candidate $reference $base} 'empty array cannot bypass exact base' 'SF-CI-CHANGES'
+    [IO.File]::WriteAllText($path,($manifest|ConvertTo-Json -Depth 6))
     [IO.File]::Copy($path,(Join-Path $reference 'tests/PublicCi/offline-inventory-changes.json'))
     Check (@(Read-PublicCiInventoryChanges $candidate $reference ('d'*40)).Count -eq 0) 'unchanged historical declaration needs no maintenance'
     [IO.File]::WriteAllText($path,'{"schemaVersion":1,"schemaVersion":1,"baseCommit":"'+$base+'","changes":[]}')

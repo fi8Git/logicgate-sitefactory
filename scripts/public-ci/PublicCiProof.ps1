@@ -579,6 +579,7 @@ function Assert-PublicCiAggregate([object[]]$Jobs,[string]$Commit,[string]$RunId
     if($Jobs.Count -ne 3 -or !(Assert-PublicPostgreSqlExact @($Jobs.name) @('Windows','Linux','PostgreSql'))){throw 'SF-CI-MATRIX'}
     $currentAttempt=0L
     if(![long]::TryParse($Attempt,[Globalization.NumberStyles]::None,[Globalization.CultureInfo]::InvariantCulture,[ref]$currentAttempt) -or $currentAttempt -le 0){throw 'SF-CI-JOB'}
+    $peer=$null
     foreach($job in $Jobs){
         # A workflow rerun can retain successful jobs from earlier attempts.
         # Keep their original provenance and validate their complete proof below.
@@ -596,13 +597,20 @@ function Assert-PublicCiAggregate([object[]]$Jobs,[string]$Commit,[string]$RunId
         if((Get-FileHash -LiteralPath $inventoryPath).Hash -cne $job.inventorySha256 -or [IO.FileInfo]::new($inventoryPath).Length -gt 4194304){throw 'SF-CI-INVENTORY'}
         $inventory=ConvertFrom-PublicCiInventoryJson ([IO.File]::ReadAllBytes($inventoryPath)) 4194304 'SF-CI-INVENTORY'
         Assert-PublicCiInventoryProof $inventory $Commit $BaseCommit
+        # The former fixed suite counts applied to both platforms. Compare the
+        # actual multisets, including assembly ownership, without transport IDs.
+        if($null -ne $peer){
+            foreach($side in @('baseline','candidate')){
+                if(!(Test-PublicCiInventoryEqual @($inventory[$side].cases) @($peer[$side].cases))){throw 'SF-CI-INVENTORY'}
+            }
+        }
+        $peer=$inventory
         if($job.suites.Count -ne 11 -or !(Assert-PublicPostgreSqlExact @($job.suites.assembly) @($projects.Assembly))){throw 'SF-CI-SUITES'}
         foreach($project in $projects){
             $suite=@($job.suites|Where-Object assembly -ceq $project.Assembly)[0]
             $path=Join-Path $job.root ('offline/'+$project.Assembly+'.trx')
             $expected=@($inventory.candidate|Where-Object assembly -ceq $project.Assembly)[0].cases
             if($suite.passed -ne $expected.Count -or (Get-FileHash -LiteralPath $path).Hash -cne $suite.sha256){throw 'SF-CI-TRX'}
-            $document=Read-PublicPostgreSqlTrxBytes ([IO.File]::ReadAllBytes($path))
             if($suite.inventory.Count -ne $expected.Count -or !(Test-PublicCiInventoryEqual @(ConvertTo-PublicCiInventory $suite.inventory $project.Assembly -Archived) $expected)){throw 'SF-CI-INVENTORY'}
             $validated=Assert-PublicCiOfflineTrx ([IO.File]::ReadAllBytes($path)) $suite.inventory $project.Assembly ([DateTimeOffset]$suite.start) ([DateTimeOffset]$suite.finish) -Archived
             if($validated.Count -ne $expected.Count){throw 'SF-CI-INVENTORY'}

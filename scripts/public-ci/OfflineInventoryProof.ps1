@@ -34,6 +34,7 @@ function ConvertFrom-PublicCiInventoryJson([byte[]]$Bytes,[int]$Limit,[string]$C
 
 function Assert-PublicCiInventoryChange($Change) {
     Assert-PublicCiInventoryKeys $Change @('kind','from','to','count','justificationSha256') 'SF-CI-CHANGES'
+    if($Change.kind -isnot [string] -or $Change.from -isnot [string] -or ($Change.kind -ceq 'rename' -and $Change.to -isnot [string]) -or $Change.justificationSha256 -isnot [string]){throw 'SF-CI-CHANGES'}
     if($Change.kind -cnotin @('remove','rename') -or ($Change.count -isnot [long] -and $Change.count -isnot [int]) -or $Change.count -le 0 -or $Change.justificationSha256 -cnotmatch '^[0-9a-f]{64}$'){throw 'SF-CI-CHANGES'}
     foreach($identity in @($Change.from)+$(if($Change.kind -ceq 'rename'){@($Change.to)}else{@()})){
         if($identity -isnot [string] -or $identity -cnotmatch '\A(?<assembly>LogicGate\.SiteFactory\.[A-Za-z0-9.]+\.Tests)::(?<method>LogicGate\.SiteFactory\.[A-Za-z0-9_.+]+\.[A-Za-z0-9_]+)\(case-sha256:[0-9a-f]{64}\)\z'){throw 'SF-CI-CHANGES'}
@@ -160,7 +161,7 @@ function Read-PublicCiInventoryChanges([string]$Candidate,[string]$Reference,[st
         if([IO.FileInfo]::new($path).Length -gt 65536){throw 'SF-CI-CHANGES'}
         $value=ConvertFrom-PublicCiInventoryJson ([IO.File]::ReadAllBytes($path)) 65536 'SF-CI-CHANGES'
         Assert-PublicCiInventoryKeys $value @('schemaVersion','baseCommit','changes') 'SF-CI-CHANGES'
-        if($value.schemaVersion -isnot [long] -or $value.schemaVersion -ne 1 -or $value.baseCommit -cne $BaseCommit -or $value.changes -isnot [array] -or !$value.changes.Count){throw 'SF-CI-CHANGES'}
+        if($value.schemaVersion -isnot [long] -or $value.schemaVersion -ne 1 -or $value.baseCommit -isnot [string] -or $value.baseCommit -cne $BaseCommit -or $value.changes -isnot [array] -or !$value.changes.Count){throw 'SF-CI-CHANGES'}
         foreach($change in $value.changes){
             Assert-PublicCiInventoryKeys $change @('kind','from','to','count','reason') 'SF-CI-CHANGES'
             if($change.reason -isnot [string] -or $change.reason.Trim().Length -lt 20 -or $change.reason.Length -gt 512 -or $change.reason -match '[\x00-\x1f]'){throw 'SF-CI-CHANGES'}
@@ -190,6 +191,7 @@ function Get-PublicCiInventoryCounts([object[]]$Suites) {
 
 function Assert-PublicCiInventoryProof($Proof,[string]$Commit,[string]$BaseCommit) {
     Assert-PublicCiInventoryKeys $Proof @('schemaVersion','identity','baseCommit','candidateCommit','baseline','candidate','changes')
+    if($Proof.identity -isnot [string] -or $Proof.baseCommit -isnot [string] -or $Proof.candidateCommit -isnot [string]){throw 'SF-CI-BASE'}
     if(($Proof.schemaVersion -isnot [long] -and $Proof.schemaVersion -isnot [int]) -or $Proof.schemaVersion -ne 1 -or $Proof.identity -cne 'display-sha256-multiset-v1' -or $Proof.baseCommit -cne $BaseCommit -or $Proof.candidateCommit -cne $Commit -or $BaseCommit -cnotmatch '^[0-9a-f]{40}$' -or $BaseCommit -ceq $Commit){throw 'SF-CI-BASE'}
     $baseline=Get-PublicCiInventoryCounts @($Proof.baseline);$candidate=Get-PublicCiInventoryCounts @($Proof.candidate)
     $removed=[Collections.Generic.Dictionary[string,int]]::new([StringComparer]::Ordinal)

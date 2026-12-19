@@ -79,7 +79,8 @@ on success or failure. No shared cache, service or Workbench component is needed
 `inventory.json` records base/candidate SHAs, the identity schema and both
 inventories. Its digest is bound to `report.json`; aggregation compares candidate
 identities to the sanitized TRX, rechecks the base binding and applies the same
-declaration rules. Discovery precedes execution and is not inferred from results.
+declaration rules. Windows and Linux must agree on both inventories, including
+multiplicities. Discovery precedes execution and is not inferred from results.
 The `REFERENCE*` phase timings measure the extra procedure separately.
 
 Persistent identity is assembly + qualified method + SHA-256 of the existing

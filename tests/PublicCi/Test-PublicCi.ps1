@@ -220,9 +220,9 @@ function Assert-Workflow([string]$Text){
     $matrix=Node (Node (Node $offline 'strategy') 'matrix') 'include'
     $pairs=@($matrix.Children|ForEach-Object {((Node $_ 'platform').Value)+'/'+((Node $_ 'os').Value)})
     if(!(Assert-PublicPostgreSqlExact $pairs @('Windows/windows-latest','Linux/ubuntu-latest'))){throw 'SF-CI-MATRIX'}
-    foreach($specification in @(@{job=$offline;mode='Offline'},@{job=$pg;mode='PostgreSql'})){
+    foreach($specification in @(@{job=$offline;mode='Offline'},@{job=$pg;mode='PostgreSql'},@{job=$proof;mode='Aggregate'})){
         $job=$specification.job;$mode=$specification.mode
-        if(@($job.Children.Keys|ForEach-Object Value|Where-Object {$_ -cin @('if','needs')}).Count){throw 'SF-CI-JOBS'}
+        if($mode -cne 'Aggregate' -and @($job.Children.Keys|ForEach-Object Value|Where-Object {$_ -cin @('if','needs')}).Count){throw 'SF-CI-JOBS'}
         $run=@((Node $job 'steps').Children|Where-Object {try{(Node $_ 'run').Value.Contains('-Mode '+$mode,[StringComparison]::Ordinal)}catch{$false}})
         if($run.Count -ne 1 -or (Node (Node $run[0] 'env') 'PUBLIC_REPOSITORY').Value -cne '${{ github.repository }}' -or
             !(Node $run[0] 'run').Value.Contains('-ExpectedCommit $env:GITHUB_SHA',[StringComparison]::Ordinal) -or
@@ -258,6 +258,7 @@ foreach($case in @(
     @{Old='fetch-depth: 0';New='fetch-depth: 1'},
     @{Old='cache: false';New='cache: true'},
     @{Old='Require complete public proof';New='Renamed proof'},
+    @{Old='-Mode Aggregate -ExpectedCommit $env:GITHUB_SHA -PublicRepository $env:PUBLIC_REPOSITORY';New='-Mode Aggregate -ExpectedCommit $env:GITHUB_SHA'},
     @{Old='  public:';New='  other:'},
     @{Old='  pull_request:';New=('  pull_request:'+"`n"+'    paths: [docs/**]')},
     @{Old='actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1';New='actions/checkout@main'},
@@ -805,6 +806,15 @@ try{
     $files=@(Get-ChildItem $pg -Recurse -File|ForEach-Object {@{path=[IO.Path]::GetRelativePath($pg,$_.FullName).Replace('\','/');sha256=(Get-FileHash $_.FullName).Hash}})
     $jobs+=@{name='PostgreSql';result='success';status='PASSED';commit=$commit;runId='synthetic';attempt='1';cleanup='Completed';sourceLink='VERIFIED';campaign=$pg;campaignFiles=$files}
     Assert-PublicCiAggregate $jobs $commit 'synthetic' '1' -BaseCommit $inventoryBase;Check $true 'complete synthetic aggregation'
+    # Both jobs are internally valid, but one platform missed a baseline case.
+    $savedInventory=[IO.File]::ReadAllBytes($inventoryPath)
+    $different=[Text.Encoding]::UTF8.GetString($savedInventory)|ConvertFrom-Json -AsHashtable
+    $different.baseline[0].cases=$different.baseline[0].cases[0..1]
+    Write-Json $different $inventoryPath
+    $jobs[1].inventorySha256=(Get-FileHash $inventoryPath).Hash
+    Reject {Assert-PublicCiAggregate $jobs $commit 'synthetic' '1' -BaseCommit $inventoryBase} 'platform inventory divergence' 'SF-CI-INVENTORY'
+    [IO.File]::WriteAllBytes($inventoryPath,$savedInventory)
+    $jobs[1].inventorySha256=(Get-FileHash $inventoryPath).Hash
     $jobs[0].attempt='2'
     Assert-PublicCiAggregate $jobs $commit 'synthetic' '2' -BaseCommit $inventoryBase;Check $true 'mixed attempts 2/1/1 retain all proof validation'
     Assert-PublicCiAggregate $jobs $commit 'synthetic' '10' -BaseCommit $inventoryBase;Check $true 'attempt ordering is numeric across digit lengths'

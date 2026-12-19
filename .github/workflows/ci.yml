@@ -105,4 +105,5 @@ jobs:
       - name: Verify every job, case, TRX, shard and cleanup
         env:
           CI_NEEDS: ${{ toJson(needs) }}
-        run: ./scripts/public-ci/Invoke-PublicCi.ps1 -Mode Aggregate -ExpectedCommit $env:GITHUB_SHA -NeedsJson $env:CI_NEEDS -ProofDirectory (Join-Path $env:RUNNER_TEMP 'public-proofs')
+          PUBLIC_REPOSITORY: ${{ github.repository }}
+        run: ./scripts/public-ci/Invoke-PublicCi.ps1 -Mode Aggregate -ExpectedCommit $env:GITHUB_SHA -PublicRepository $env:PUBLIC_REPOSITORY -NeedsJson $env:CI_NEEDS -ProofDirectory (Join-Path $env:RUNNER_TEMP 'public-proofs')
